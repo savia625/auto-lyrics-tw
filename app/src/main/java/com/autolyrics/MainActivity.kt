@@ -417,7 +417,7 @@ class MainActivity : AppCompatActivity() {
             offsetMs > 0 -> "+"
             else -> ""
         }
-        tvDelay.text = "Phone Sync: ${sign}${offsetMs}ms"
+        tvDelay.text = "本首微調: ${sign}${offsetMs}ms"
     }
 
     private fun renderSyncedLyrics(state: LyricsState) {

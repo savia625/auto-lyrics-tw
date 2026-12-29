@@ -9,6 +9,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.security.MessageDigest
 import com.autolyrics.lyrics.ChineseConverter
 import com.autolyrics.lyrics.KuGouClient
 import com.autolyrics.lyrics.LrcApiClient
@@ -36,6 +37,8 @@ class MediaTracker private constructor(context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val prefs: SharedPreferences =
         context.getSharedPreferences("auto_lyrics_prefs", Context.MODE_PRIVATE)
+    private val trackOffsetPrefs: SharedPreferences =
+        context.getSharedPreferences("auto_lyrics_track_offsets", Context.MODE_PRIVATE)
     private val lyricsCache = LyricsCache(context)
 
     private val _state = MutableStateFlow(LyricsState())
@@ -58,8 +61,9 @@ class MediaTracker private constructor(context: Context) {
     private var rawCurrentSource: String = ""
 
     init {
-        lyricsOffsetMs = prefs.getLong("lyrics_offset_ms", 0L)
-        _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
+        // Per-song offsets are loaded dynamically when each track becomes active
+        lyricsOffsetMs = 0L
+        _state.value = _state.value.copy(offsetMs = 0L)
     }
 
     private val positionChecker = object : Runnable {
@@ -80,6 +84,7 @@ class MediaTracker private constructor(context: Context) {
         translationJob?.cancel()
         rawCurrentLines = emptyList()
         rawCurrentSource = ""
+        lyricsOffsetMs = getTrackOffset(track)
         _state.value = _state.value.copy(
             track = track,
             lines = emptyList(),
@@ -87,6 +92,7 @@ class MediaTracker private constructor(context: Context) {
             currentWordIndex = -1,
             status = LyricsStatus.LOADING,
             source = "",
+            offsetMs = lyricsOffsetMs,
             albumArt = art,
             albumColors = null,
             translatedLines = null,
@@ -111,17 +117,13 @@ class MediaTracker private constructor(context: Context) {
     }
 
     fun adjustOffset(deltaMs: Long) {
-        lyricsOffsetMs += deltaMs
-        prefs.edit().putLong("lyrics_offset_ms", lyricsOffsetMs).apply()
-        _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
-        updateCurrentPosition()
+        val track = _state.value.track ?: return
+        setOffsetForTrack(track, lyricsOffsetMs + deltaMs)
     }
 
     fun resetOffset() {
-        lyricsOffsetMs = 0L
-        prefs.edit().putLong("lyrics_offset_ms", 0L).apply()
-        _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
-        updateCurrentPosition()
+        val track = _state.value.track ?: return
+        setOffsetForTrack(track, 0L)
     }
 
     fun resumePlayback() {
@@ -129,10 +131,36 @@ class MediaTracker private constructor(context: Context) {
     }
 
     fun setOffset(ms: Long) {
+        val track = _state.value.track ?: return
+        setOffsetForTrack(track, ms)
+    }
+
+    private fun setOffsetForTrack(track: TrackInfo, ms: Long) {
         lyricsOffsetMs = ms
-        prefs.edit().putLong("lyrics_offset_ms", lyricsOffsetMs).apply()
+        val key = trackOffsetKey(track.title, track.artist)
+        val editor = trackOffsetPrefs.edit()
+        if (ms == 0L) {
+            editor.remove(key)
+        } else {
+            editor.putLong(key, ms)
+        }
+        editor.apply()
         _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
         updateCurrentPosition()
+    }
+
+    private fun getTrackOffset(track: TrackInfo): Long {
+        return trackOffsetPrefs.getLong(trackOffsetKey(track.title, track.artist), 0L)
+    }
+
+    private fun trackOffsetKey(title: String, artist: String): String {
+        val raw = "${title.lowercase().trim()}|${artist.lowercase().trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return buildString(16) {
+            for (i in 0 until 8) {
+                append("%02x".format(digest[i]))
+            }
+        }
     }
 
     fun isS2tEnabled(): Boolean = prefs.getBoolean(PREF_S2T_ENABLED, true)
@@ -239,7 +267,8 @@ class MediaTracker private constructor(context: Context) {
             artJob?.cancel()
             rawCurrentLines = emptyList()
             rawCurrentSource = ""
-            _state.value = LyricsState(offsetMs = lyricsOffsetMs)
+            lyricsOffsetMs = 0L
+            _state.value = LyricsState(offsetMs = 0L)
             return
         }
 

@@ -13,6 +13,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.media.MediaBrowserServiceCompat
+import com.autolyrics.R
 import com.autolyrics.lyrics.ChineseConverter
 import com.autolyrics.media.MediaTracker
 import com.autolyrics.model.LyricLine
@@ -33,6 +34,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
     private var displayedWindowStart = -1
     private var displayedWindowEnd = -1
     private var displayedCurrentIdx = -1
+    private var displayedOffsetMs = Long.MIN_VALUE
     private var displayedStatus: LyricsStatus? = null
     private var displayedTrackTitle: String? = null
     private var lastSubtitleText: String? = null
@@ -68,7 +70,16 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         private const val SYNC_MENU_ID = "sync_menu"
         private const val SYNC_MINUS_ID = "sync_minus"
         private const val SYNC_PLUS_ID = "sync_plus"
-        private const val SYNC_STEP_MS = 50L
+        private const val SYNC_MINUS_FAST_ID = "sync_minus_fast"
+        private const val SYNC_PLUS_FAST_ID = "sync_plus_fast"
+        private const val SYNC_RESET_ID = "sync_reset"
+        private const val SYNC_STEP_MS = 200L
+        private const val SYNC_FAST_STEP_MS = 1000L
+        private const val ACTION_SYNC_MINUS_200 = "com.autolyrics.action.SYNC_MINUS_200"
+        private const val ACTION_SYNC_PLUS_200 = "com.autolyrics.action.SYNC_PLUS_200"
+        private const val ACTION_SYNC_RESET = "com.autolyrics.action.SYNC_RESET"
+        private const val ACTION_SYNC_MINUS_1000 = "com.autolyrics.action.SYNC_MINUS_1000"
+        private const val ACTION_SYNC_PLUS_1000 = "com.autolyrics.action.SYNC_PLUS_1000"
         private const val WINDOW_SIZE = 3
         private const val PLAIN_WINDOW_SIZE = 4
         private const val PAD_WIDTH = 60
@@ -160,7 +171,10 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             return
         }
 
-        if (parentId == SYNC_MINUS_ID || parentId == SYNC_PLUS_ID) {
+        if (parentId == SYNC_MINUS_ID || parentId == SYNC_PLUS_ID ||
+            parentId == SYNC_MINUS_FAST_ID || parentId == SYNC_PLUS_FAST_ID ||
+            parentId == SYNC_RESET_ID
+        ) {
             result.sendResult(items)
             return
         }
@@ -184,7 +198,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             LyricsStatus.FOUND -> {
                 addTrackHeader(state, items)
                 buildWindowedLyrics(state, items)
-                items.add(buildBrowsableItem(SYNC_MENU_ID, "⟳ Sync", "Adjust offset"))
+                items.add(buildBrowsableItem(SYNC_MENU_ID, "⟳ 本首微調", formatSyncSubtitle(state.offsetMs)))
             }
             LyricsStatus.PLAIN_ONLY -> {
                 addTrackHeader(state, items)
@@ -212,19 +226,34 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
                         items.add(buildTextItem("line_$i", "    $text", pad = true, subtitle = trans))
                     }
                 }
-                items.add(buildBrowsableItem(SYNC_MENU_ID, "⟳ Sync", "Adjust offset"))
+                items.add(buildBrowsableItem(SYNC_MENU_ID, "⟳ 本首微調", formatSyncSubtitle(state.offsetMs)))
             }
         }
 
         result.sendResult(items)
     }
 
+    private fun formatSyncSubtitle(offsetMs: Long): String {
+        val sign = if (offsetMs > 0) "+" else ""
+        return "目前 ${sign}${offsetMs}ms · 僅套用此首"
+    }
+
     private fun buildSyncMenu(
         state: LyricsState,
         items: MutableList<MediaBrowserCompat.MediaItem>
     ) {
-        val sign = if (aaOffsetMs >= 0) "+" else ""
-        items.add(buildTextItem("sync_offset", "AA Offset: ${sign}${aaOffsetMs}ms"))
+        val sign = if (state.offsetMs > 0) "+" else ""
+        val globalNote = if (aaOffsetMs != 0L) {
+            val gSign = if (aaOffsetMs > 0) "+" else ""
+            "（全域車機延遲 ${gSign}${aaOffsetMs}ms）"
+        } else ""
+        items.add(
+            buildTextItem(
+                "sync_offset",
+                "本首微調：${sign}${state.offsetMs}ms",
+                subtitle = "僅套用這首歌$globalNote · 播放畫面按 − / + 可連續調整不跳出"
+            )
+        )
 
         if (state.lines.isNotEmpty()) {
             val posMs = getAaPositionMs()
@@ -246,12 +275,13 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             }
             val curTrans = state.translatedLines?.getOrNull(idx)?.takeIf { it.isNotBlank() }
             items.add(buildTextItem("sync_cur", "▶  $curText", pad = true, subtitle = curTrans))
-            val nextTrans = state.translatedLines?.getOrNull(idx + 1)?.takeIf { it.isNotBlank() }
-            items.add(buildTextItem("sync_next", "    ${state.lines.getOrNull(idx + 1)?.text ?: ""}", pad = true, subtitle = nextTrans))
         }
 
-        items.add(buildTextItem(SYNC_MINUS_ID, "⏪  − 50ms"))
-        items.add(buildTextItem(SYNC_PLUS_ID, "⏩  + 50ms"))
+        items.add(buildTextItem(SYNC_MINUS_ID, "⏪  − 0.2 秒", subtitle = "會切到播放畫面，可直接連按 − / + 微調"))
+        items.add(buildTextItem(SYNC_PLUS_ID, "⏩  + 0.2 秒", subtitle = "會切到播放畫面，可直接連按 − / + 微調"))
+        items.add(buildTextItem(SYNC_MINUS_FAST_ID, "⏮  − 1.0 秒"))
+        items.add(buildTextItem(SYNC_PLUS_FAST_ID, "⏭  + 1.0 秒"))
+        items.add(buildTextItem(SYNC_RESET_ID, "↺  本首歸零 (0ms)"))
     }
 
     private fun addTrackHeader(
@@ -568,7 +598,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             0L
         }
 
-        return PlaybackStateCompat.Builder()
+        val builder = PlaybackStateCompat.Builder()
             .setState(pbState, position, if (state.isPlaying) 1.0f else 0f)
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
@@ -578,7 +608,17 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
                 PlaybackStateCompat.ACTION_PLAY_PAUSE or
                 PlaybackStateCompat.ACTION_SEEK_TO
             )
-            .build()
+
+        if (state.track != null) {
+            builder
+                .addCustomAction(ACTION_SYNC_MINUS_200, "歌詞 −0.2s", R.drawable.ic_sync_minus)
+                .addCustomAction(ACTION_SYNC_PLUS_200, "歌詞 +0.2s", R.drawable.ic_sync_plus)
+                .addCustomAction(ACTION_SYNC_RESET, "歌詞歸零", R.drawable.ic_sync_reset)
+                .addCustomAction(ACTION_SYNC_MINUS_1000, "歌詞 −1.0s", R.drawable.ic_sync_minus_fast)
+                .addCustomAction(ACTION_SYNC_PLUS_1000, "歌詞 +1.0s", R.drawable.ic_sync_plus_fast)
+        }
+
+        return builder.build()
     }
 
     // --- Throttled browse tree updates ---
@@ -616,6 +656,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         displayedWindowStart = -1
         displayedWindowEnd = -1
         displayedCurrentIdx = -1
+        displayedOffsetMs = Long.MIN_VALUE
         lastNotifyTime = 0L
         resetKaraokeState()
         notifyChildrenChanged(ROOT_ID)
@@ -644,14 +685,16 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         val win = computeWindow(state)
         val windowChanged = win.start != displayedWindowStart || win.end != displayedWindowEnd
         val lineChanged = win.currentIdx != displayedCurrentIdx
+        val offsetChanged = state.offsetMs != displayedOffsetMs
         val karaokeActive = aaKaraokeEnabled && state.status == LyricsStatus.FOUND
             && state.lines.getOrNull(state.currentIndex)?.words?.isNotEmpty() == true
 
-        if (!windowChanged && !lineChanged && !statusChanged && !karaokeActive) return
+        if (!windowChanged && !lineChanged && !statusChanged && !offsetChanged && !karaokeActive) return
 
         displayedWindowStart = win.start
         displayedWindowEnd = win.end
         displayedCurrentIdx = win.currentIdx
+        displayedOffsetMs = state.offsetMs
         displayedStatus = state.status
 
         val now = System.currentTimeMillis()
@@ -715,17 +758,56 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             getActiveMediaController()?.transportControls?.seekTo(pos)
         }
 
+        override fun onCustomAction(action: String?, extras: Bundle?) {
+            when (action) {
+                ACTION_SYNC_MINUS_200 -> applyTrackSyncDelta(-SYNC_STEP_MS)
+                ACTION_SYNC_PLUS_200 -> applyTrackSyncDelta(SYNC_STEP_MS)
+                ACTION_SYNC_MINUS_1000 -> applyTrackSyncDelta(-SYNC_FAST_STEP_MS)
+                ACTION_SYNC_PLUS_1000 -> applyTrackSyncDelta(SYNC_FAST_STEP_MS)
+                ACTION_SYNC_RESET -> {
+                    mediaTracker.resetOffset()
+                    refreshAfterSyncChange()
+                }
+            }
+        }
+
+        private fun applyTrackSyncDelta(deltaMs: Long) {
+            mediaTracker.adjustOffset(deltaMs)
+            refreshAfterSyncChange()
+        }
+
+        private fun refreshAfterSyncChange() {
+            resetKaraokeState()
+            lastSubtitleText = null
+            updateMediaSession(mediaTracker.state.value)
+            forceRefresh()
+        }
+
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
             if (mediaId == null) return
 
-            if (mediaId == SYNC_MINUS_ID || mediaId == SYNC_PLUS_ID) {
-                if (mediaId == SYNC_MINUS_ID) aaOffsetMs -= SYNC_STEP_MS
-                else aaOffsetMs += SYNC_STEP_MS
-                getSharedPreferences("auto_lyrics_prefs", MODE_PRIVATE)
-                    .edit().putLong("aa_offset_ms", aaOffsetMs).apply()
-                notifyChildrenChanged(ROOT_ID)
-                notifyChildrenChanged(SYNC_MENU_ID)
-                return
+            when (mediaId) {
+                SYNC_MINUS_ID -> {
+                    applyTrackSyncDelta(-SYNC_STEP_MS)
+                    return
+                }
+                SYNC_PLUS_ID -> {
+                    applyTrackSyncDelta(SYNC_STEP_MS)
+                    return
+                }
+                SYNC_MINUS_FAST_ID -> {
+                    applyTrackSyncDelta(-SYNC_FAST_STEP_MS)
+                    return
+                }
+                SYNC_PLUS_FAST_ID -> {
+                    applyTrackSyncDelta(SYNC_FAST_STEP_MS)
+                    return
+                }
+                SYNC_RESET_ID -> {
+                    mediaTracker.resetOffset()
+                    refreshAfterSyncChange()
+                    return
+                }
             }
 
             if (!mediaId.startsWith("line_")) return
