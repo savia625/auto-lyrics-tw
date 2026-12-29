@@ -1,11 +1,11 @@
 package com.autolyrics.lyrics
 
+import java.security.MessageDigest
 import android.content.Context
 import com.autolyrics.model.LyricLine
 import com.autolyrics.model.LyricWord
 import com.autolyrics.model.LyricsStatus
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import java.io.File
 
 class LyricsCache(context: Context) {
@@ -94,9 +94,32 @@ class LyricsCache(context: Context) {
         }
     }
 
+    fun remove(title: String, artist: String) {
+        try {
+            cacheFile(title, artist).delete()
+        } catch (_: Exception) { }
+    }
+
+    fun clearAll(): Int {
+        var count = 0
+        try {
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.delete()) {
+                    count++
+                }
+            }
+        } catch (_: Exception) { }
+        return count
+    }
+
     private fun cacheFile(title: String, artist: String): File {
         val key = "${title.lowercase().trim()}|${artist.lowercase().trim()}"
-        val hash = key.hashCode().toUInt().toString(16)
-        return File(cacheDir, "$hash.json")
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val hex = buildString(16) {
+            for (i in 0 until 8) {
+                append("%02x".format(digest[i]))
+            }
+        }
+        return File(cacheDir, "$hex.json")
     }
 }

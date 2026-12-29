@@ -9,11 +9,16 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.autolyrics.lyrics.ChineseConverter
+import com.autolyrics.lyrics.KuGouClient
+import com.autolyrics.lyrics.LrcApiClient
 import com.autolyrics.lyrics.LrcLibClient
 import com.autolyrics.lyrics.LrcParser
 import com.autolyrics.lyrics.LyricsCache
+import com.autolyrics.lyrics.LyricsMatcher
 import com.autolyrics.lyrics.LyricsTranslator
 import com.autolyrics.lyrics.MetadataCleaner
+import com.autolyrics.lyrics.NetEaseClient
 import com.autolyrics.lyrics.SyncLrcClient
 import com.autolyrics.model.LyricLine
 import com.autolyrics.model.LyricsState
@@ -48,6 +53,10 @@ class MediaTracker private constructor(context: Context) {
     private var pendingArt: Bitmap? = null
     private var lyricsOffsetMs: Long = 0L
 
+    // Keep unconverted lyrics in memory so S2T toggling updates immediately without refetching
+    private var rawCurrentLines: List<LyricLine> = emptyList()
+    private var rawCurrentSource: String = ""
+
     init {
         lyricsOffsetMs = prefs.getLong("lyrics_offset_ms", 0L)
         _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
@@ -69,6 +78,8 @@ class MediaTracker private constructor(context: Context) {
         if (track.title == current?.title && track.artist == current.artist) return@Runnable
 
         translationJob?.cancel()
+        rawCurrentLines = emptyList()
+        rawCurrentSource = ""
         _state.value = _state.value.copy(
             track = track,
             lines = emptyList(),
@@ -122,6 +133,52 @@ class MediaTracker private constructor(context: Context) {
         prefs.edit().putLong("lyrics_offset_ms", lyricsOffsetMs).apply()
         _state.value = _state.value.copy(offsetMs = lyricsOffsetMs)
         updateCurrentPosition()
+    }
+
+    fun isS2tEnabled(): Boolean = prefs.getBoolean(PREF_S2T_ENABLED, true)
+
+    fun isChineseSourcesEnabled(): Boolean = prefs.getBoolean(PREF_CHINESE_SOURCES_ENABLED, true)
+
+    fun getLrcApiUrl(): String = prefs.getString(PREF_LRCAPI_URL, "").orEmpty()
+
+    fun refreshDisplayLyrics() {
+        val currentState = _state.value
+        if (rawCurrentLines.isEmpty()) return
+        if (currentState.status != LyricsStatus.FOUND && currentState.status != LyricsStatus.PLAIN_ONLY) return
+
+        val displayLines = applyDisplayConversion(rawCurrentLines)
+        _state.value = currentState.copy(lines = displayLines)
+        updateCurrentPosition()
+    }
+
+    fun refetchCurrentTrack() {
+        val track = _state.value.track ?: return
+        lyricsCache.remove(track.title, track.artist)
+        translationJob?.cancel()
+        rawCurrentLines = emptyList()
+        rawCurrentSource = ""
+        _state.value = _state.value.copy(
+            lines = emptyList(),
+            currentIndex = -1,
+            currentWordIndex = -1,
+            status = LyricsStatus.LOADING,
+            source = "",
+            translatedLines = null,
+            detectedLanguage = null
+        )
+        fetchLyrics(track, bypassCache = true)
+    }
+
+    fun clearCache(): Int {
+        return lyricsCache.clearAll()
+    }
+
+    private fun applyDisplayConversion(lines: List<LyricLine>): List<LyricLine> {
+        return if (isS2tEnabled()) {
+            ChineseConverter.convertLinesToTraditional(lines)
+        } else {
+            lines
+        }
     }
 
     fun getCurrentPositionMs(): Long {
@@ -180,6 +237,8 @@ class MediaTracker private constructor(context: Context) {
             handler.removeCallbacks(positionChecker)
             handler.removeCallbacks(trackChangeRunnable)
             artJob?.cancel()
+            rawCurrentLines = emptyList()
+            rawCurrentSource = ""
             _state.value = LyricsState(offsetMs = lyricsOffsetMs)
             return
         }
@@ -255,17 +314,20 @@ class MediaTracker private constructor(context: Context) {
         }
     }
 
-    private fun fetchLyrics(track: TrackInfo) {
+    private fun fetchLyrics(track: TrackInfo, bypassCache: Boolean = false) {
         fetchJob?.cancel()
         fetchJob = scope.launch(Dispatchers.IO) {
             try {
-                val cached = lyricsCache.get(track.title, track.artist)
+                val cached = if (!bypassCache) lyricsCache.get(track.title, track.artist) else null
                 if (cached != null) {
-                    val (lines, status, source) = cached
+                    val (rawLines, status, source) = cached
+                    val displayLines = applyDisplayConversion(rawLines)
                     withContext(Dispatchers.Main) {
                         if (_state.value.track != track) return@withContext
+                        rawCurrentLines = rawLines
+                        rawCurrentSource = source
                         _state.value = _state.value.copy(
-                            lines = lines,
+                            lines = displayLines,
                             currentIndex = -1,
                             currentWordIndex = -1,
                             status = status,
@@ -274,7 +336,7 @@ class MediaTracker private constructor(context: Context) {
                         if (status == LyricsStatus.FOUND) {
                             updateCurrentPosition()
                         }
-                        translateIfNeeded(lines, track)
+                        translateIfNeeded(displayLines, track)
                     }
 
                     val cacheAge = lyricsCache.getAge(track.title, track.artist)
@@ -284,15 +346,18 @@ class MediaTracker private constructor(context: Context) {
                     }
                 }
 
-                val result = fetchFromSyncLrc(track) ?: fetchFromLrcLib(track)
+                val result = fetchFromProviders(track)
 
                 withContext(Dispatchers.Main) {
                     if (_state.value.track != track) return@withContext
 
                     if (result != null) {
                         lyricsCache.put(track.title, track.artist, result.lines, result.status, result.source)
+                        rawCurrentLines = result.lines
+                        rawCurrentSource = result.source
+                        val displayLines = applyDisplayConversion(result.lines)
                         _state.value = _state.value.copy(
-                            lines = result.lines,
+                            lines = displayLines,
                             currentIndex = -1,
                             currentWordIndex = -1,
                             status = result.status,
@@ -301,7 +366,7 @@ class MediaTracker private constructor(context: Context) {
                         if (result.status == LyricsStatus.FOUND) {
                             updateCurrentPosition()
                         }
-                        translateIfNeeded(result.lines, track)
+                        translateIfNeeded(displayLines, track)
                     } else if (cached == null) {
                         _state.value = _state.value.copy(
                             status = LyricsStatus.NOT_FOUND,
@@ -324,6 +389,51 @@ class MediaTracker private constructor(context: Context) {
                 }
             }
         }
+    }
+
+    private fun fetchFromProviders(track: TrackInfo): FetchResult? {
+        val customLrcApi = getLrcApiUrl().trim()
+        val useChineseSources = isChineseSourcesEnabled()
+        val isCjkTrack = ChineseConverter.containsCjk(track.title) ||
+            ChineseConverter.containsCjk(track.artist)
+
+        val providers = mutableListOf<() -> FetchResult?>()
+
+        // 1. User-configured LrcApi always takes top priority when set
+        if (customLrcApi.isNotBlank()) {
+            providers.add { fetchFromLrcApi(customLrcApi, track) }
+        }
+
+        if (isCjkTrack) {
+            // For Chinese/CJK tracks, query Chinese-friendly sources first for maximum hit rate
+            if (useChineseSources) {
+                providers.add { fetchFromNetEase(track) }
+                providers.add { fetchFromKuGou(track) }
+            }
+            providers.add { fetchFromLrcLib(track) }
+            providers.add { fetchFromSyncLrc(track) }
+        } else {
+            // For Western/non-CJK tracks, preserve SyncLRC karaoke first, then LRCLIB, then CN fallback
+            providers.add { fetchFromSyncLrc(track) }
+            providers.add { fetchFromLrcLib(track) }
+            if (useChineseSources) {
+                providers.add { fetchFromNetEase(track) }
+                providers.add { fetchFromKuGou(track) }
+            }
+        }
+
+        var plainFallback: FetchResult? = null
+        for (provider in providers) {
+            val res = provider() ?: continue
+            if (res.status == LyricsStatus.FOUND) {
+                return res
+            }
+            if (plainFallback == null && res.status == LyricsStatus.PLAIN_ONLY) {
+                plainFallback = res
+            }
+        }
+
+        return plainFallback
     }
 
     private fun prefetchNextSong() {
@@ -353,7 +463,7 @@ class MediaTracker private constructor(context: Context) {
                     if (lyricsCache.get(title, artist) != null) return@launch
 
                     val nextTrack = TrackInfo(title, artist, "", 0)
-                    val result = fetchFromSyncLrc(nextTrack) ?: fetchFromLrcLib(nextTrack)
+                    val result = fetchFromProviders(nextTrack)
                     if (result != null) {
                         lyricsCache.put(title, artist, result.lines, result.status, result.source)
                     }
@@ -371,34 +481,87 @@ class MediaTracker private constructor(context: Context) {
         val source: String
     )
 
-    private fun fetchFromSyncLrc(track: TrackInfo): FetchResult? {
+    private fun parseGenericLrc(raw: String, sourceLabel: String): FetchResult? {
+        if (!LyricsMatcher.isMeaningfulLyrics(raw)) return null
+        if (LyricsMatcher.hasSyncedTimestamps(raw)) {
+            val lines = LrcParser.parse(raw)
+            val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
+            if (hasRealText) return FetchResult(lines, LyricsStatus.FOUND, "$sourceLabel · Synced")
+        }
+        val plainLines = raw.lines()
+            .map { it.replace(Regex("""\[[^\]]*]"""), "").trim() }
+            .filter { it.isNotBlank() }
+            .map { text -> LyricLine(0L, text) }
+        return if (plainLines.isNotEmpty()) {
+            FetchResult(plainLines, LyricsStatus.PLAIN_ONLY, "$sourceLabel · Plain")
+        } else null
+    }
+
+    private fun fetchFromLrcApi(baseUrl: String, track: TrackInfo): FetchResult? {
         val result = try {
-            SyncLrcClient.getLyrics(track.title, track.artist)
+            LrcApiClient.getLyrics(baseUrl, track)
         } catch (_: Exception) {
             null
         } ?: return null
+        return parseGenericLrc(result.lyrics, "LrcApi")
+    }
 
-        return when (result.type) {
-            SyncLrcClient.LyricsType.KARAOKE -> {
-                val lines = LrcParser.parseKaraoke(result.lyrics)
-                val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
-                if (hasRealText) FetchResult(lines, LyricsStatus.FOUND, "SyncLRC · Karaoke")
-                else null
-            }
-            SyncLrcClient.LyricsType.SYNCED -> {
-                val lines = LrcParser.parse(result.lyrics)
-                val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
-                if (hasRealText) FetchResult(lines, LyricsStatus.FOUND, "SyncLRC · Synced")
-                else null
-            }
-            SyncLrcClient.LyricsType.PLAIN -> {
-                val lines = result.lyrics.lines()
-                    .filter { it.isNotBlank() }
-                    .map { text -> LyricLine(0L, text) }
-                if (lines.isNotEmpty()) FetchResult(lines, LyricsStatus.PLAIN_ONLY, "SyncLRC · Plain")
-                else null
-            }
+    private fun fetchFromNetEase(track: TrackInfo): FetchResult? {
+        val result = try {
+            NetEaseClient.getLyrics(track)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return parseGenericLrc(result.lyrics, "NetEase")
+    }
+
+    private fun fetchFromKuGou(track: TrackInfo): FetchResult? {
+        val result = try {
+            KuGouClient.getLyrics(track)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return parseGenericLrc(result.lyrics, "KuGou")
+    }
+
+    private fun fetchFromSyncLrc(track: TrackInfo): FetchResult? {
+        val variants = MetadataCleaner.buildQueryVariants(track, includeTitleOnly = false)
+        var plainFallback: FetchResult? = null
+
+        for (v in variants.take(2)) {
+            val result = try {
+                SyncLrcClient.getLyrics(v.title, v.artist)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            val parsed = when (result.type) {
+                SyncLrcClient.LyricsType.KARAOKE -> {
+                    val lines = LrcParser.parseKaraoke(result.lyrics)
+                    val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
+                    if (hasRealText) FetchResult(lines, LyricsStatus.FOUND, "SyncLRC · Karaoke")
+                    else null
+                }
+                SyncLrcClient.LyricsType.SYNCED -> {
+                    val lines = LrcParser.parse(result.lyrics)
+                    val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
+                    if (hasRealText) FetchResult(lines, LyricsStatus.FOUND, "SyncLRC · Synced")
+                    else null
+                }
+                SyncLrcClient.LyricsType.PLAIN -> {
+                    val lines = result.lyrics.lines()
+                        .filter { it.isNotBlank() }
+                        .map { text -> LyricLine(0L, text) }
+                    if (lines.isNotEmpty()) FetchResult(lines, LyricsStatus.PLAIN_ONLY, "SyncLRC · Plain")
+                    else null
+                }
+            } ?: continue
+
+            if (parsed.status == LyricsStatus.FOUND) return parsed
+            if (plainFallback == null) plainFallback = parsed
         }
+
+        return plainFallback
     }
 
     private fun fetchFromLrcLib(track: TrackInfo): FetchResult? {
@@ -415,13 +578,13 @@ class MediaTracker private constructor(context: Context) {
             null
         } ?: return null
 
-        if (result.syncedLyrics != null) {
+        if (!result.syncedLyrics.isNullOrBlank()) {
             val lines = LrcParser.parse(result.syncedLyrics)
             val hasRealText = lines.any { it.text != "♪" && it.text.isNotBlank() }
             if (hasRealText) return FetchResult(lines, LyricsStatus.FOUND, "LRCLIB · Synced")
         }
 
-        if (result.plainLyrics != null) {
+        if (!result.plainLyrics.isNullOrBlank()) {
             val lines = result.plainLyrics.lines()
                 .filter { it.isNotBlank() }
                 .map { text -> LyricLine(0L, text) }
@@ -432,7 +595,7 @@ class MediaTracker private constructor(context: Context) {
     }
 
     private fun translateIfNeeded(lines: List<LyricLine>, track: TrackInfo) {
-        if (!prefs.getBoolean("translation_enabled", true)) return
+        if (!prefs.getBoolean(PREF_TRANSLATION_ENABLED, false)) return
         translationJob?.cancel()
         translationJob = scope.launch(Dispatchers.IO) {
             try {
@@ -450,6 +613,11 @@ class MediaTracker private constructor(context: Context) {
     }
 
     companion object {
+        const val PREF_S2T_ENABLED = "s2t_enabled"
+        const val PREF_CHINESE_SOURCES_ENABLED = "chinese_sources_enabled"
+        const val PREF_LRCAPI_URL = "lrcapi_url"
+        const val PREF_TRANSLATION_ENABLED = "translation_enabled"
+
         private const val CACHE_REFRESH_MS = 7L * 24 * 60 * 60 * 1000
 
         @Volatile

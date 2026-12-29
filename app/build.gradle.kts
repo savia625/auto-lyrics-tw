@@ -11,8 +11,8 @@ android {
         applicationId = "com.autolyrics"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "1.9.6"
+        versionCode = 31
+        versionName = "1.10.0"
     }
 
     signingConfigs {
@@ -71,4 +71,7 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+
+    // Simplified <-> Traditional Chinese conversion (phrase-level, offline)
+    implementation("com.github.houbb:opencc4j:1.14.0")
 }

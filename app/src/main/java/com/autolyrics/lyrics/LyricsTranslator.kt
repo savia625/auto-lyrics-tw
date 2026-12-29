@@ -26,7 +26,10 @@ object LyricsTranslator {
         if (sampleText.isBlank()) return null
 
         val langCode = detectLanguage(sampleText) ?: return null
-        if (langCode == "en" || langCode == "und") return null
+        // Skip English, undetermined, and Chinese (already displayed in Traditional/Simplified Chinese)
+        if (langCode == "en" || langCode == "und" || langCode.startsWith("zh", ignoreCase = true)) {
+            return null
+        }
 
         val mlLang = TranslateLanguage.fromLanguageTag(langCode) ?: return null
 

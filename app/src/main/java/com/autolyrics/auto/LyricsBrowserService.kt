@@ -13,6 +13,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.media.MediaBrowserServiceCompat
+import com.autolyrics.lyrics.ChineseConverter
 import com.autolyrics.media.MediaTracker
 import com.autolyrics.model.LyricLine
 import com.autolyrics.model.LyricsState
@@ -53,6 +54,10 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
                 }
                 "aa_offset_ms" -> {
                     aaOffsetMs = sp.getLong(key, 0L)
+                    forceRefresh()
+                }
+                MediaTracker.PREF_S2T_ENABLED -> {
+                    lastSubtitleText = null
                     forceRefresh()
                 }
             }
@@ -420,7 +425,13 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             if (i == currentIdx) sb.append("【")
             sb.append(words[i].text)
             if (i == endIdx) sb.append("】")
-            if (i < words.size - 1) sb.append(" ")
+            if (i < words.size - 1) {
+                val prevLast = words[i].text.lastOrNull()
+                val nextFirst = words[i + 1].text.firstOrNull()
+                val bothCjk = prevLast != null && nextFirst != null &&
+                    ChineseConverter.isCjkChar(prevLast) && ChineseConverter.isCjkChar(nextFirst)
+                if (!bothCjk) sb.append(" ")
+            }
         }
         lastKaraokeText = sb.toString()
         return lastKaraokeText!!

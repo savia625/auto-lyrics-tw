@@ -23,6 +23,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.autolyrics.lyrics.ChineseConverter
 import com.autolyrics.media.MediaTracker
 import com.autolyrics.model.LyricLine
 import com.autolyrics.model.LyricsState
@@ -244,7 +245,13 @@ class PerformanceActivity : AppCompatActivity() {
                 ssb.setSpan(BackgroundColorSpan(accentBg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
 
-            if (wi < line.words.size - 1) ssb.append(" ")
+            if (wi < line.words.size - 1) {
+                val prevLast = word.text.lastOrNull()
+                val nextFirst = line.words[wi + 1].text.firstOrNull()
+                val bothCjk = prevLast != null && nextFirst != null &&
+                    ChineseConverter.isCjkChar(prevLast) && ChineseConverter.isCjkChar(nextFirst)
+                if (!bothCjk) ssb.append(" ")
+            }
         }
         return ssb
     }

@@ -30,7 +30,7 @@
             android:id="@+id/tv_app_subtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Synced lyrics on Android Auto"
+            android:text="Android Auto 繁體華語強化版"
             android:textColor="#8888AA"
             android:textSize="14sp"
             android:paddingTop="4dp" />
@@ -359,7 +359,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Translate Lyrics"
+                android:text="非中文自動翻英文"
                 android:textColor="#CCCCDD"
                 android:textSize="13sp" />
 
@@ -367,6 +367,149 @@
                 android:id="@+id/switch_translation"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <!-- Chinese lyrics section divider -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#2A2A3A"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="8dp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="繁體／華語歌詞"
+            android:textColor="#8888AA"
+            android:textSize="12sp"
+            android:fontFamily="sans-serif-medium"
+            android:layout_marginBottom="6dp" />
+
+        <!-- S2T toggle -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="簡體自動轉繁體"
+                android:textColor="#CCCCDD"
+                android:textSize="13sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switch_s2t"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <!-- Chinese sources toggle -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="4dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="啟用華語歌詞源（網易雲／酷狗）"
+                android:textColor="#CCCCDD"
+                android:textSize="13sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switch_cn_sources"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <!-- Optional custom LrcApi URL -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="6dp">
+
+            <EditText
+                android:id="@+id/et_lrcapi_url"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:hint="自訂 LrcApi 網址（選填）"
+                android:textColorHint="#666688"
+                android:textColor="#CCCCDD"
+                android:textSize="12sp"
+                android:singleLine="true"
+                android:inputType="textUri"
+                android:background="#222233"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp" />
+
+            <Button
+                android:id="@+id/btn_save_lrcapi"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="儲存"
+                android:textSize="11sp"
+                android:textColor="#CCCCDD"
+                android:backgroundTint="#3A3A5E"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:layout_marginStart="6dp"
+                android:textAllCaps="false"
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                style="?attr/materialButtonOutlinedStyle" />
+        </LinearLayout>
+
+        <!-- Cache / refetch actions -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="start"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/btn_refetch_lyrics"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:text="重新抓取歌詞"
+                android:textSize="11sp"
+                android:textColor="#CCCCDD"
+                android:backgroundTint="#2A2A3E"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:textAllCaps="false"
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                style="?attr/materialButtonOutlinedStyle" />
+
+            <Button
+                android:id="@+id/btn_clear_cache"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:text="清除快取"
+                android:textSize="11sp"
+                android:textColor="#AAAACC"
+                android:backgroundTint="#222233"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:layout_marginStart="8dp"
+                android:textAllCaps="false"
+                android:minWidth="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                style="?attr/materialButtonOutlinedStyle" />
         </LinearLayout>
 
         <!-- AA Delay row -->

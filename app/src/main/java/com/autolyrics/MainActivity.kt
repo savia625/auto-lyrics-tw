@@ -20,16 +20,20 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.autolyrics.lyrics.ChineseConverter
+import com.autolyrics.lyrics.LrcApiClient
 import com.autolyrics.media.MediaListenerService
 import com.autolyrics.media.MediaTracker
 import com.autolyrics.model.AlbumColors
@@ -59,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvFontSize: TextView
     private lateinit var switchAaKaraoke: SwitchCompat
     private lateinit var switchTranslation: SwitchCompat
+    private lateinit var switchS2t: SwitchCompat
+    private lateinit var switchCnSources: SwitchCompat
+    private lateinit var etLrcApiUrl: EditText
     private lateinit var tvAaDelay: TextView
     private lateinit var btnJumpToCurrent: Button
     private lateinit var prefs: SharedPreferences
@@ -187,9 +194,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         switchTranslation = findViewById(R.id.switch_translation)
-        switchTranslation.isChecked = prefs.getBoolean("translation_enabled", true)
+        switchTranslation.isChecked = prefs.getBoolean(MediaTracker.PREF_TRANSLATION_ENABLED, false)
         switchTranslation.setOnCheckedChangeListener { _, isChecked ->
-            prefs.edit().putBoolean("translation_enabled", isChecked).apply()
+            prefs.edit().putBoolean(MediaTracker.PREF_TRANSLATION_ENABLED, isChecked).apply()
+        }
+
+        switchS2t = findViewById(R.id.switch_s2t)
+        switchS2t.isChecked = prefs.getBoolean(MediaTracker.PREF_S2T_ENABLED, true)
+        switchS2t.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean(MediaTracker.PREF_S2T_ENABLED, isChecked).apply()
+            mediaTracker.refreshDisplayLyrics()
+        }
+
+        switchCnSources = findViewById(R.id.switch_cn_sources)
+        switchCnSources.isChecked = prefs.getBoolean(MediaTracker.PREF_CHINESE_SOURCES_ENABLED, true)
+        switchCnSources.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean(MediaTracker.PREF_CHINESE_SOURCES_ENABLED, isChecked).apply()
+        }
+
+        etLrcApiUrl = findViewById(R.id.et_lrcapi_url)
+        etLrcApiUrl.setText(prefs.getString(MediaTracker.PREF_LRCAPI_URL, ""))
+
+        findViewById<Button>(R.id.btn_save_lrcapi).setOnClickListener {
+            val normalized = LrcApiClient.normalizeBaseUrl(etLrcApiUrl.text.toString())
+            prefs.edit().putString(MediaTracker.PREF_LRCAPI_URL, normalized).apply()
+            etLrcApiUrl.setText(normalized)
+            val msg = if (normalized.isBlank()) "已停用自訂 LrcApi" else "已儲存 LrcApi 網址"
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            mediaTracker.refetchCurrentTrack()
+        }
+
+        findViewById<Button>(R.id.btn_refetch_lyrics).setOnClickListener {
+            Toast.makeText(this, "正在重新抓取歌詞…", Toast.LENGTH_SHORT).show()
+            mediaTracker.refetchCurrentTrack()
+        }
+
+        findViewById<Button>(R.id.btn_clear_cache).setOnClickListener {
+            val cleared = mediaTracker.clearCache()
+            Toast.makeText(this, "已清除 $cleared 首快取歌詞", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btn_aa_delay_minus).setOnClickListener {
@@ -420,7 +462,13 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
-                    if (wi < line.words.size - 1) ssb.append(" ")
+                    if (wi < line.words.size - 1) {
+                        val prevLast = word.text.lastOrNull()
+                        val nextFirst = line.words[wi + 1].text.firstOrNull()
+                        val bothCjk = prevLast != null && nextFirst != null &&
+                            ChineseConverter.isCjkChar(prevLast) && ChineseConverter.isCjkChar(nextFirst)
+                        if (!bothCjk) ssb.append(" ")
+                    }
                 }
                 ssb.setSpan(
                     StyleSpan(Typeface.BOLD),
