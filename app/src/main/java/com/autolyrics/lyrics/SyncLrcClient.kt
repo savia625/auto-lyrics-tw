@@ -37,9 +37,9 @@ object SyncLrcClient {
         val type: LyricsType
     )
 
-    fun getLyrics(trackName: String, artistName: String): SyncLrcResult? {
+    fun getLyrics(trackName: String, artistName: String, durationSec: Int = 0): SyncLrcResult? {
         for (type in LyricsType.entries) {
-            val result = fetchLyrics(trackName, artistName, type)
+            val result = fetchLyrics(trackName, artistName, durationSec, type)
             if (result != null) return result
         }
         return null
@@ -48,6 +48,7 @@ object SyncLrcClient {
     private fun fetchLyrics(
         trackName: String,
         artistName: String,
+        durationSec: Int,
         type: LyricsType
     ): SyncLrcResult? {
         val url = "$BASE_URL/lyrics".toHttpUrl().newBuilder()
@@ -67,7 +68,27 @@ object SyncLrcClient {
                 val body = response.body?.string() ?: return@use null
                 val parsed = gson.fromJson(body, SyncLrcResponse::class.java) ?: return@use null
                 val lyrics = parsed.lyrics
-                if (lyrics.isNullOrBlank()) return@use null
+                if (lyrics.isNullOrBlank() || !LyricsMatcher.isMeaningfulLyrics(lyrics)) return@use null
+
+                // Validate returned track/artist when provided by API to avoid same-title mismatches
+                val returnedTrack = parsed.track?.trim().orEmpty()
+                val returnedArtist = parsed.artist?.trim().orEmpty()
+                if (returnedTrack.isNotEmpty() || returnedArtist.isNotEmpty()) {
+                    val hasSynced = type != LyricsType.PLAIN
+                    val score = LyricsMatcher.score(
+                        targetTitle = trackName,
+                        targetArtist = artistName,
+                        targetDurationSec = durationSec,
+                        candidate = LyricsMatcher.MatchCandidate(
+                            title = returnedTrack.ifEmpty { trackName },
+                            artist = returnedArtist,
+                            durationSec = 0,
+                            hasSynced = hasSynced
+                        )
+                    )
+                    if (score < LyricsMatcher.MIN_ACCEPTABLE_SCORE) return@use null
+                }
+
                 val actualType = when (parsed.type) {
                     "karaoke" -> LyricsType.KARAOKE
                     "synced" -> LyricsType.SYNCED

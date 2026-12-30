@@ -4,8 +4,13 @@ import kotlin.math.abs
 
 object LyricsMatcher {
 
-    const val MIN_ACCEPTABLE_SCORE = 35.0
+    const val MIN_ACCEPTABLE_SCORE = 62.0
     private val PUNCT_AND_SPACE = Regex("""[\s\p{P}\p{S}]+""")
+    private val ARTIST_TOKEN_SPLIT = Regex("""[\s•·|、/,;&+]+""")
+    private val VERSION_NOISE_WORDS = listOf(
+        "翻唱", "伴奏", "纯音乐", "纯享", "现场", "演唱版",
+        "cover", "instrumental", "karaoke", "remix", "dj", "live"
+    )
 
     data class MatchCandidate(
         val title: String,
@@ -38,29 +43,66 @@ object LyricsMatcher {
         if (tTitle.isEmpty() || cTitle.isEmpty()) return -1.0
 
         val titleSim = similarity(tTitle, cTitle)
-        // Guard against obviously wrong songs
-        if (titleSim < 0.45 && !cTitle.contains(tTitle) && !tTitle.contains(cTitle)) {
+        val lengthRatio = minOf(tTitle.length, cTitle.length).toDouble() /
+            maxOf(tTitle.length, cTitle.length).toDouble()
+        val isContained = (cTitle.contains(tTitle) || tTitle.contains(cTitle)) && lengthRatio >= 0.55
+
+        // Guard against obviously wrong titles (and short titles matching unrelated long titles)
+        if (titleSim < 0.55 && !isContained) {
             return -1.0
         }
 
         val titleScore = when {
             tTitle == cTitle -> 50.0
-            cTitle.contains(tTitle) || tTitle.contains(cTitle) -> 36.0 + titleSim * 10.0
-            else -> titleSim * 45.0
+            isContained -> 36.0 + titleSim * 10.0
+            else -> titleSim * 44.0
         }
 
-        val tArtist = normalizeForMatch(targetArtist)
-        val cArtist = normalizeForMatch(candidate.artist)
-        val artistScore = when {
-            tArtist.isEmpty() -> 15.0
-            cArtist.isEmpty() -> 5.0
-            tArtist == cArtist -> 30.0
-            cArtist.contains(tArtist) || tArtist.contains(cArtist) -> 24.0
-            else -> similarity(tArtist, cArtist) * 28.0
+        val tArtistRaw = targetArtist.trim()
+        val cArtistRaw = candidate.artist.trim()
+        val tArtist = normalizeForMatch(tArtistRaw)
+        val cArtist = normalizeForMatch(cArtistRaw)
+
+        val artistScore: Double
+        val crossScriptArtist: Boolean
+        if (tArtist.isEmpty()) {
+            artistScore = 10.0
+            crossScriptArtist = false
+        } else if (cArtist.isEmpty()) {
+            // Candidate missing artist name: require strict title + duration below
+            artistScore = 0.0
+            crossScriptArtist = false
+        } else {
+            val tHasCjk = ChineseConverter.containsCjk(tArtist)
+            val cHasCjk = ChineseConverter.containsCjk(cArtist)
+            crossScriptArtist = (tHasCjk != cHasCjk)
+
+            val tokenMatched = hasSharedArtistToken(tArtistRaw, cArtistRaw)
+            val artistSim = similarity(tArtist, cArtist)
+
+            if (tArtist == cArtist) {
+                artistScore = 35.0
+            } else if (cArtist.contains(tArtist) || tArtist.contains(cArtist) || tokenMatched) {
+                artistScore = 28.0
+            } else if (!crossScriptArtist && artistSim < 0.45) {
+                // Same script (e.g. both Chinese or both English) and completely different singer -> REJECT!
+                return -1.0
+            } else if (crossScriptArtist) {
+                // E.g. "Jay Chou" vs "周杰伦" — allow ONLY with exact title + tight duration check below
+                artistScore = 0.0
+            } else {
+                artistScore = artistSim * 28.0
+            }
         }
 
         val durationScore = if (targetDurationSec > 0 && candidate.durationSec > 0) {
             val diff = abs(candidate.durationSec - targetDurationSec)
+            if (crossScriptArtist && diff > 3) {
+                return -1.0
+            }
+            if (cArtist.isEmpty() && tArtist.isNotEmpty() && diff > 3) {
+                return -1.0
+            }
             when {
                 diff <= 2 -> 20.0
                 diff <= 3 -> 17.0
@@ -70,11 +112,53 @@ object LyricsMatcher {
                 else -> return -1.0 // Likely a different version / wrong song
             }
         } else {
+            if (crossScriptArtist || (cArtist.isEmpty() && tArtist.isNotEmpty())) {
+                return -1.0 // Cannot verify artist identity without duration when artist text doesn't match
+            }
             10.0
         }
 
+        // Cross-script or missing-artist matches must have exact normalized title
+        if ((crossScriptArtist || (cArtist.isEmpty() && tArtist.isNotEmpty())) && tTitle != cTitle) {
+            return -1.0
+        }
+
+        // Penalize cover / live / remix / DJ / instrumental unless target title itself asks for it
+        val tTitleLower = normalizeForMatch(targetTitle)
+        val cTitleLower = normalizeForMatch(candidate.title)
+        val versionPenalty = if (VERSION_NOISE_WORDS.any { word ->
+                val normWord = normalizeForMatch(word)
+                cTitleLower.contains(normWord) && !tTitleLower.contains(normWord)
+            }
+        ) {
+            -25.0
+        } else {
+            0.0
+        }
+
         val syncedBonus = if (candidate.hasSynced) 15.0 else 0.0
-        return titleScore + artistScore + durationScore + syncedBonus
+        return titleScore + artistScore + durationScore + syncedBonus + versionPenalty
+    }
+
+    private fun hasSharedArtistToken(rawTarget: String, rawCandidate: String): Boolean {
+        val targetTokens = splitArtistTokens(rawTarget)
+        val candTokens = splitArtistTokens(rawCandidate)
+        if (targetTokens.isEmpty() || candTokens.isEmpty()) return false
+
+        return targetTokens.any { t ->
+            candTokens.any { c ->
+                t == c || (minOf(t.length, c.length) >= 2 && (t.contains(c) || c.contains(t)))
+            }
+        }
+    }
+
+    private fun splitArtistTokens(raw: String): Set<String> {
+        return raw.replace('\u3000', ' ')
+            .lowercase()
+            .split(ARTIST_TOKEN_SPLIT)
+            .map { normalizeForMatch(it) }
+            .filter { it.length >= 2 || (it.length == 1 && ChineseConverter.containsCjk(it)) }
+            .toSet()
     }
 
     fun hasSyncedTimestamps(lrc: String): Boolean {

@@ -85,12 +85,12 @@ object NetEaseClient {
                     }
                 }
             }
-            if (scoredCandidates.values.any { it >= 85.0 }) break
+            if (scoredCandidates.values.any { it >= 100.0 }) break
         }
 
         val topIds = scoredCandidates.entries
             .sortedByDescending { it.value }
-            .take(3)
+            .take(4)
             .map { it.key }
 
         var plainFallback: String? = null
@@ -114,7 +114,7 @@ object NetEaseClient {
             .addQueryParameter("type", "1")
             .addQueryParameter("offset", "0")
             .addQueryParameter("total", "true")
-            .addQueryParameter("limit", "8")
+            .addQueryParameter("limit", "12")
             .build()
 
         val request = Request.Builder()

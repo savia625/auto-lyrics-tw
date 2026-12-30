@@ -18,7 +18,7 @@ object LrcLibClient {
 
     private val gson = Gson()
     private const val BASE_URL = "https://lrclib.net/api"
-    private const val USER_AGENT = "AutoLyrics v1.10 (https://github.com/GitUpGitUp/auto-lyrics)"
+    private const val USER_AGENT = "AutoLyrics v1.10.2 (https://github.com/savia625/auto-lyrics-tw)"
 
     data class LrcLibResponse(
         @SerializedName("id") val id: Int?,
@@ -40,16 +40,18 @@ object LrcLibClient {
         val target = TrackInfo(trackName, artistName, albumName, durationSec * 1000L)
         val variants = MetadataCleaner.buildQueryVariants(target, includeTitleOnly = true)
 
-        // Priority 1: exact match with album & duration for synced lyrics
+        // Priority 1: exact match with album & duration for synced lyrics (still validated!)
         if (durationSec > 0 && albumName.isNotBlank()) {
             for (v in variants.take(2)) {
                 val exact = getExact(v.title, v.artist, albumName, durationSec)
-                if (!exact?.syncedLyrics.isNullOrBlank()) return exact
+                if (exact != null && isValidMatch(trackName, artistName, durationSec, exact, requireSynced = true)) {
+                    return exact
+                }
             }
         }
 
         // Priority 2: multi-variant search (original + Simplified + Traditional + title-only)
-        // scored by title/artist similarity and duration tolerance
+        // scored strictly by title, artist, and duration
         var bestSynced: Pair<LrcLibResponse, Double>? = null
         var bestPlain: Pair<LrcLibResponse, Double>? = null
 
@@ -57,8 +59,10 @@ object LrcLibClient {
             val results = searchAll(v.title, v.artist)
             for (item in results) {
                 if (item.instrumental == true) continue
-                val hasSynced = !item.syncedLyrics.isNullOrBlank()
-                val hasPlain = !item.plainLyrics.isNullOrBlank()
+                val synced = item.syncedLyrics
+                val plain = item.plainLyrics
+                val hasSynced = !synced.isNullOrBlank() && LyricsMatcher.isMeaningfulLyrics(synced)
+                val hasPlain = !plain.isNullOrBlank() && LyricsMatcher.isMeaningfulLyrics(plain)
                 if (!hasSynced && !hasPlain) continue
 
                 val candScore = LyricsMatcher.score(
@@ -84,30 +88,62 @@ object LrcLibClient {
                     }
                 }
             }
-            // Stop early if we found a very strong synced match
-            if (bestSynced != null && bestSynced!!.second >= 95.0) {
+            if (bestSynced != null && bestSynced!!.second >= 105.0) {
                 return bestSynced!!.first
             }
         }
 
         if (bestSynced != null) return bestSynced!!.first
 
-        // Priority 3: exact match without album for synced lyrics
+        // Priority 3: exact match without album for synced lyrics (strictly validated)
         if (durationSec > 0) {
             for (v in variants.take(2)) {
                 val exactNoAlbum = getExact(v.title, v.artist, "", durationSec)
-                if (!exactNoAlbum?.syncedLyrics.isNullOrBlank()) return exactNoAlbum
+                if (exactNoAlbum != null && isValidMatch(trackName, artistName, durationSec, exactNoAlbum, requireSynced = true)) {
+                    return exactNoAlbum
+                }
             }
         }
 
-        // Priority 4: exact match with any plain lyrics
+        // Priority 4: exact match with plain lyrics (strictly validated)
         if (durationSec > 0 && albumName.isNotBlank()) {
             val exact = getExact(trackName, artistName, albumName, durationSec)
-            if (!exact?.plainLyrics.isNullOrBlank()) return exact
+            if (exact != null && isValidMatch(trackName, artistName, durationSec, exact, requireSynced = false)) {
+                return exact
+            }
         }
 
         // Priority 5: best scored plain lyrics
         return bestPlain?.first
+    }
+
+    private fun isValidMatch(
+        targetTitle: String,
+        targetArtist: String,
+        durationSec: Int,
+        item: LrcLibResponse,
+        requireSynced: Boolean
+    ): Boolean {
+        if (item.instrumental == true) return false
+        val synced = item.syncedLyrics
+        val plain = item.plainLyrics
+        val hasSynced = !synced.isNullOrBlank() && LyricsMatcher.isMeaningfulLyrics(synced)
+        val hasPlain = !plain.isNullOrBlank() && LyricsMatcher.isMeaningfulLyrics(plain)
+        if (requireSynced && !hasSynced) return false
+        if (!hasSynced && !hasPlain) return false
+
+        val score = LyricsMatcher.score(
+            targetTitle = targetTitle,
+            targetArtist = targetArtist,
+            targetDurationSec = durationSec,
+            candidate = LyricsMatcher.MatchCandidate(
+                title = item.trackName ?: targetTitle,
+                artist = item.artistName ?: "",
+                durationSec = item.duration ?: 0,
+                hasSynced = hasSynced
+            )
+        )
+        return score >= LyricsMatcher.MIN_ACCEPTABLE_SCORE
     }
 
     private fun getExact(

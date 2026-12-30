@@ -77,12 +77,12 @@ object KuGouClient {
                     }
                 }
             }
-            if (bestCandidates.values.any { it.second >= 95.0 }) break
+            if (bestCandidates.values.any { it.second >= 110.0 }) break
         }
 
         val topCandidates = bestCandidates.values
             .sortedByDescending { it.second }
-            .take(3)
+            .take(4)
             .map { it.first }
 
         var plainFallback: String? = null

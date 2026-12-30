@@ -554,12 +554,13 @@ class MediaTracker private constructor(context: Context) {
     }
 
     private fun fetchFromSyncLrc(track: TrackInfo): FetchResult? {
+        val durationSec = if (track.durationMs > 0) (track.durationMs / 1000).toInt() else 0
         val variants = MetadataCleaner.buildQueryVariants(track, includeTitleOnly = false)
         var plainFallback: FetchResult? = null
 
         for (v in variants.take(2)) {
             val result = try {
-                SyncLrcClient.getLyrics(v.title, v.artist)
+                SyncLrcClient.getLyrics(v.title, v.artist, durationSec)
             } catch (_: Exception) {
                 null
             } ?: continue

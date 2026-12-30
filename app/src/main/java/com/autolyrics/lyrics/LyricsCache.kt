@@ -21,7 +21,8 @@ class LyricsCache(context: Context) {
         val lines: List<CachedLine>,
         val status: String,
         val source: String,
-        val timestamp: Long
+        val timestamp: Long,
+        val version: Int = 1
     )
 
     data class CachedLine(
@@ -42,6 +43,10 @@ class LyricsCache(context: Context) {
         return try {
             val json = file.readText()
             val cached = gson.fromJson(json, CachedResult::class.java)
+            if (cached.version < CACHE_SCHEMA_VERSION) {
+                file.delete()
+                return null
+            }
             val status = try {
                 LyricsStatus.valueOf(cached.status)
             } catch (_: Exception) {
@@ -73,7 +78,8 @@ class LyricsCache(context: Context) {
                 },
                 status = status.name,
                 source = source,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                version = CACHE_SCHEMA_VERSION
             )
             val file = cacheFile(title, artist)
             file.writeText(gson.toJson(cached))
@@ -121,5 +127,9 @@ class LyricsCache(context: Context) {
             }
         }
         return File(cacheDir, "$hex.json")
+    }
+
+    companion object {
+        private const val CACHE_SCHEMA_VERSION = 2
     }
 }

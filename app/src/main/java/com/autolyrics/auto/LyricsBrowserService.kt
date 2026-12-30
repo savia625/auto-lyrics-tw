@@ -36,8 +36,15 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
     private var displayedCurrentIdx = -1
     private var displayedOffsetMs = Long.MIN_VALUE
     private var displayedStatus: LyricsStatus? = null
-    private var displayedTrackTitle: String? = null
+    private var displayedTrackKey: String? = null
+    private var displayedMetaTrackKey: String? = null
+    private var lastMetaStatus: LyricsStatus? = null
+    private var lastMetaIsPlaying: Boolean? = null
+    private var lastMetaOffsetMs: Long = Long.MIN_VALUE
+    private var lastMetaLineIdx: Int = -1
+    private var lastMetadataUpdateTime = 0L
     private var lastSubtitleText: String? = null
+    private var lastRawAlbumArt: Bitmap? = null
     private var lastAlbumArt: Bitmap? = null
 
     private var aaKaraokeEnabled = true
@@ -84,10 +91,12 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         private const val PLAIN_WINDOW_SIZE = 4
         private const val PAD_WIDTH = 60
         private const val NOTIFY_THROTTLE_MS = 500L
+        private const val METADATA_THROTTLE_MS = 600L
         private const val BROWSE_KARAOKE_WINDOW_MS = 600L
         private const val SUBTITLE_KARAOKE_WINDOW_MS = 300L
-        private const val SESSION_REFRESH_MS = 1500L
+        private const val SESSION_REFRESH_MS = 5000L
         private const val PLAIN_LOOP_DELAY_MS = 2000L
+        private const val MAX_AUTO_ART_DIM = 384
     }
 
     override fun onCreate() {
@@ -486,7 +495,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
                     line.text
                 }
                 val trans = state.translatedLines?.getOrNull(lineIdx)?.takeIf { it.isNotBlank() }
-                return if (trans != null) "$original\n$trans" else original
+                return if (trans != null) "$original · $trans" else original
             }
         }
 
@@ -498,7 +507,7 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             } else { 0 }
             val original = state.lines[idx].text
             val trans = state.translatedLines?.getOrNull(idx)?.takeIf { it.isNotBlank() }
-            return if (trans != null) "$original\n$trans" else original
+            return if (trans != null) "$original · $trans" else original
         }
 
         return when (state.status) {
@@ -511,6 +520,25 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
 
     // --- MediaSession management ---
 
+    private fun trackKeyOf(state: LyricsState): String? {
+        val track = state.track ?: return null
+        return "${track.title}|${track.artist}"
+    }
+
+    private fun scaleBitmapForAuto(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= MAX_AUTO_ART_DIM && h <= MAX_AUTO_ART_DIM) return source
+        val ratio = MAX_AUTO_ART_DIM.toFloat() / maxOf(w, h).toFloat()
+        val nw = (w * ratio).toInt().coerceAtLeast(1)
+        val nh = (h * ratio).toInt().coerceAtLeast(1)
+        return try {
+            Bitmap.createScaledBitmap(source, nw, nh, true)
+        } catch (_: Throwable) {
+            source
+        }
+    }
+
     private fun buildBaseMetadata(state: LyricsState): MediaMetadataCompat.Builder {
         val metaBuilder = MediaMetadataCompat.Builder()
 
@@ -521,46 +549,72 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
             if (track.durationMs > 0) {
                 metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, track.durationMs)
             }
-
-            val displayTitle = if (track.artist.isNotBlank()) {
-                "${track.title} — ${track.artist}"
-            } else {
-                track.title
-            }
-            metaBuilder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, displayTitle)
+            // Keep title clean on Coolwalk compact sidebar cards instead of cramming artist into title
+            metaBuilder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, track.title)
         }
 
-        val art = state.albumArt ?: lastAlbumArt
-        if (art != null) {
+        val rawArt = state.albumArt
+        if (rawArt != null && rawArt !== lastRawAlbumArt) {
+            lastRawAlbumArt = rawArt
+            lastAlbumArt = scaleBitmapForAuto(rawArt)
+        }
+        lastAlbumArt?.let { art ->
             metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
-            lastAlbumArt = art
         }
 
         return metaBuilder
     }
 
-    private fun updateMediaSession(state: LyricsState) {
-        val trackChanged = state.track?.title != displayedTrackTitle
+    private fun updateMediaSession(state: LyricsState, force: Boolean = false) {
+        val trackKey = trackKeyOf(state)
+        val trackChanged = trackKey != displayedMetaTrackKey
         if (trackChanged) {
+            displayedMetaTrackKey = trackKey
             mediaSession.isActive = true
             lastSubtitleText = null
+            lastRawAlbumArt = null
             lastAlbumArt = null
+            lastMetaLineIdx = -1
             resetKaraokeState()
         }
 
-        val metaBuilder = buildBaseMetadata(state)
+        val artChanged = state.albumArt != null && state.albumArt !== lastRawAlbumArt
+        val statusChanged = state.status != lastMetaStatus
+        val playingChanged = state.isPlaying != lastMetaIsPlaying
+        val offsetChanged = state.offsetMs != lastMetaOffsetMs
+
+        val posMs = getAaPositionMs()
+        val currentLineIdx = if (state.status == LyricsStatus.FOUND) {
+            findLineIndex(state.lines, posMs)
+        } else -1
+        val lineChanged = currentLineIdx != lastMetaLineIdx
 
         val subtitleText = getSubtitleText(state)
-        if (subtitleText.isNotBlank()) {
-            metaBuilder.putString(
-                MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE,
-                subtitleText
-            )
-        }
-        lastSubtitleText = subtitleText
+        val subtitleChanged = subtitleText != lastSubtitleText
+        val now = System.currentTimeMillis()
+        val canUpdateMeta = force || trackChanged || artChanged || statusChanged ||
+            (subtitleChanged && (lineChanged || (now - lastMetadataUpdateTime) >= METADATA_THROTTLE_MS))
 
-        mediaSession.setMetadata(metaBuilder.build())
-        mediaSession.setPlaybackState(buildPlaybackState(state))
+        if (canUpdateMeta) {
+            val metaBuilder = buildBaseMetadata(state)
+            if (subtitleText.isNotBlank()) {
+                metaBuilder.putString(
+                    MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE,
+                    subtitleText
+                )
+            }
+            lastSubtitleText = subtitleText
+            lastMetaStatus = state.status
+            lastMetaLineIdx = currentLineIdx
+            lastMetadataUpdateTime = now
+            mediaSession.setMetadata(metaBuilder.build())
+        }
+
+        if (force || trackChanged || playingChanged || statusChanged || offsetChanged) {
+            lastMetaIsPlaying = state.isPlaying
+            lastMetaOffsetMs = state.offsetMs
+            mediaSession.setPlaybackState(buildPlaybackState(state))
+        }
     }
 
     private fun updateSubtitleKaraoke() {
@@ -568,9 +622,21 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         if (!state.isPlaying) return
         if (state.status != LyricsStatus.FOUND && state.status != LyricsStatus.PLAIN_ONLY) return
 
+        val posMs = getAaPositionMs()
+        val currentLineIdx = if (state.status == LyricsStatus.FOUND) {
+            findLineIndex(state.lines, posMs)
+        } else -1
+        val lineChanged = currentLineIdx != lastMetaLineIdx
+
         val subtitleText = getSubtitleText(state)
         if (subtitleText == lastSubtitleText) return
+
+        val now = System.currentTimeMillis()
+        if (!lineChanged && (now - lastMetadataUpdateTime) < METADATA_THROTTLE_MS) return
+
         lastSubtitleText = subtitleText
+        lastMetaLineIdx = currentLineIdx
+        lastMetadataUpdateTime = now
 
         val metaBuilder = buildBaseMetadata(state)
         if (subtitleText.isNotBlank()) {
@@ -579,8 +645,8 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
                 subtitleText
             )
         }
+        // Only update metadata here (do not churn PlaybackState on every word/line tick)
         mediaSession.setMetadata(metaBuilder.build())
-        mediaSession.setPlaybackState(buildPlaybackState(state))
     }
 
     private fun buildPlaybackState(state: LyricsState): PlaybackStateCompat {
@@ -665,14 +731,15 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
 
     private fun throttledNotifyChildren(state: LyricsState) {
         val statusChanged = state.status != displayedStatus
-        val trackChanged = state.track?.title != displayedTrackTitle
+        val trackKey = trackKeyOf(state)
+        val trackChanged = trackKey != displayedTrackKey
 
         if (trackChanged) {
             displayedWindowStart = -1
             displayedWindowEnd = -1
             displayedCurrentIdx = -1
             displayedStatus = state.status
-            displayedTrackTitle = state.track?.title
+            displayedTrackKey = trackKey
             lastNotifyTime = System.currentTimeMillis()
             handler.removeCallbacksAndMessages(null)
             pendingNotify = false
@@ -779,7 +846,8 @@ class LyricsBrowserService : MediaBrowserServiceCompat() {
         private fun refreshAfterSyncChange() {
             resetKaraokeState()
             lastSubtitleText = null
-            updateMediaSession(mediaTracker.state.value)
+            lastMetaLineIdx = -1
+            updateMediaSession(mediaTracker.state.value, force = true)
             forceRefresh()
         }
 
